@@ -7,7 +7,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.v1.approvals import router as approvals_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.connectors import router as connectors_router
 from app.api.v1.health import router as health_router
 from app.api.v1.users import router as users_router
 from app.api.v1.workflows import executions_router, workflows_router
@@ -84,6 +86,8 @@ def create_app() -> FastAPI:
     app.include_router(users_router, prefix=settings.API_V1_PREFIX)
     app.include_router(workflows_router, prefix=settings.API_V1_PREFIX)
     app.include_router(executions_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(connectors_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(approvals_router, prefix=settings.API_V1_PREFIX)
 
     return app
 

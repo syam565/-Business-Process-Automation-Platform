@@ -50,6 +50,7 @@ class WorkflowAction(BaseModel):
         "transform",
         "webhook",
         "email",
+        "connector",
         "approval",
         "condition_branch",
         "fail",

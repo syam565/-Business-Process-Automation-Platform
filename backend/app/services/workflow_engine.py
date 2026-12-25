@@ -1,11 +1,16 @@
-"""Sequential workflow execution engine."""
+"""Sequential workflow execution engine with connector and approval integration."""
 import logging
 from datetime import datetime, timezone
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.models.enums import ExecutionStatus, StepStatus
+from app.connectors.registry import build_connector
+from app.core.crypto import decrypt_config
+from app.models.approval import Approval
+from app.models.connector import Connector
+from app.models.enums import ApprovalStatus, ExecutionStatus, StepStatus
 from app.models.execution import ExecutionStep, WorkflowExecution
 from app.models.workflow import WorkflowVersion
 from app.services.rule_evaluator import evaluate_condition
@@ -19,9 +24,11 @@ def _execute_action_list(
     actions: list[dict[str, Any]],
     context: dict[str, Any],
     order_counter: list[int],
-) -> ExecutionStatus:
-    """Execute a list of actions sequentially, returning resulting status."""
-    for action in actions:
+    start_index: int = 0,
+) -> tuple[ExecutionStatus, int | None]:
+    """Execute a list of actions sequentially, returning (status, resume_index)."""
+    for idx in range(start_index, len(actions)):
+        action = actions[idx]
         order_counter[0] += 1
         step_order = order_counter[0]
         action_key = action.get("key", f"step_{step_order}")
@@ -55,9 +62,9 @@ def _execute_action_list(
                 step.finished_at = datetime.now(timezone.utc)
                 db.flush()
 
-                branch_status = _execute_action_list(db, execution, branch, context, order_counter)
+                branch_status, _ = _execute_action_list(db, execution, branch, context, order_counter)
                 if branch_status in (ExecutionStatus.FAILED, ExecutionStatus.WAITING_APPROVAL):
-                    return branch_status
+                    return branch_status, idx + 1
                 continue
 
             if action_type == "set_variable":
@@ -95,7 +102,31 @@ def _execute_action_list(
                     "approver_role": config.get("approver_role", "MANAGER"),
                 }
                 db.flush()
-                return ExecutionStatus.WAITING_APPROVAL
+
+                approval = Approval(
+                    execution_id=execution.id,
+                    step_id=step.id,
+                    requested_by_id=execution.triggered_by_id,
+                    status=ApprovalStatus.PENDING,
+                    decision_comment=config.get("message"),
+                )
+                db.add(approval)
+                db.flush()
+                return ExecutionStatus.WAITING_APPROVAL, idx + 1
+
+            elif action_type == "connector":
+                connector_id = config.get("connector_id")
+                operation = config.get("operation", "")
+                params = config.get("params") or {}
+                if not connector_id:
+                    raise ValueError("connector action requires config.connector_id")
+                conn_row = db.query(Connector).filter(Connector.id == UUID(str(connector_id))).first()
+                if conn_row is None or not conn_row.is_active:
+                    raise ValueError("Connector not found or inactive")
+                instance = build_connector(conn_row.connector_type, decrypt_config(conn_row.config or {}))
+                output = instance.execute(operation, params)
+                step.output_data = output
+                context[f"{action_key}_result"] = output
 
             elif action_type == "webhook":
                 step.output_data = {
@@ -127,18 +158,23 @@ def _execute_action_list(
             step.finished_at = datetime.now(timezone.utc)
             execution.error_message = f"Step '{action_key}' failed: {exc}"
             db.flush()
-            return ExecutionStatus.FAILED
+            return ExecutionStatus.FAILED, None
 
-    return ExecutionStatus.COMPLETED
+    return ExecutionStatus.COMPLETED, None
 
 
-def execute_workflow_run(db: Session, execution: WorkflowExecution) -> WorkflowExecution:
-    """Run a WorkflowExecution synchronously using its pinned WorkflowVersion definition."""
+def execute_workflow_run(
+    db: Session,
+    execution: WorkflowExecution,
+    start_index: int = 0,
+) -> WorkflowExecution:
+    """Run (or resume) a WorkflowExecution using its pinned WorkflowVersion definition."""
     if execution.status == ExecutionStatus.CANCELLED:
         return execution
 
     execution.status = ExecutionStatus.RUNNING
-    execution.started_at = datetime.now(timezone.utc)
+    if execution.started_at is None:
+        execution.started_at = datetime.now(timezone.utc)
     execution.error_message = None
     db.flush()
 
@@ -156,11 +192,12 @@ def execute_workflow_run(db: Session, execution: WorkflowExecution) -> WorkflowE
         return execution
 
     definition = version.definition or {}
-    context: dict[str, Any] = dict(execution.trigger_payload or {})
+    existing_ctx = (execution.result_payload or {}).get("context")
+    context: dict[str, Any] = dict(existing_ctx if existing_ctx is not None else (execution.trigger_payload or {}))
 
     try:
         top_conditions = definition.get("conditions")
-        if top_conditions is not None and not evaluate_condition(top_conditions, context):
+        if start_index == 0 and top_conditions is not None and not evaluate_condition(top_conditions, context):
             execution.status = ExecutionStatus.COMPLETED
             execution.result_payload = {
                 "conditions_matched": False,
@@ -173,14 +210,21 @@ def execute_workflow_run(db: Session, execution: WorkflowExecution) -> WorkflowE
             return execution
 
         actions = definition.get("actions") or []
-        order_counter = [0]
-        final_status = _execute_action_list(db, execution, actions, context, order_counter)
+        existing_step_count = db.query(ExecutionStep).filter(ExecutionStep.execution_id == execution.id).count()
+        order_counter = [existing_step_count]
+        final_status, resume_index = _execute_action_list(
+            db, execution, actions, context, order_counter, start_index=start_index
+        )
 
         execution.status = final_status
-        execution.result_payload = {
+        payload: dict[str, Any] = {
             "conditions_matched": True,
             "context": context,
         }
+        if resume_index is not None:
+            payload["resume_index"] = resume_index
+        execution.result_payload = payload
+
         if final_status in (ExecutionStatus.COMPLETED, ExecutionStatus.FAILED):
             execution.finished_at = datetime.now(timezone.utc)
 
