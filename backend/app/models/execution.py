@@ -32,6 +32,9 @@ class WorkflowExecution(Base, TimestampMixin):
         nullable=False,
         index=True,
     )
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(128), unique=True, index=True, nullable=True
+    )
     trigger_payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
     result_payload: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)

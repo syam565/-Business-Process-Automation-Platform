@@ -8,7 +8,7 @@ celery_app = Celery(
     "autoops_studio",
     broker=settings.CELERY_BROKER_URL,
     backend=settings.CELERY_RESULT_BACKEND,
-    include=["app.tasks.test_tasks"],
+    include=["app.tasks.test_tasks", "app.tasks.workflow_tasks"],
 )
 
 celery_app.conf.update(
