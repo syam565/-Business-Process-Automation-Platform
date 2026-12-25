@@ -118,6 +118,45 @@ def test_audit_hash_chain_valid_and_tamper_detection():
         db.close()
 
 
+def test_audit_record_immutable_after_user_deletion():
+    """Deleting a user must NOT mutate audit_logs.actor_id or break the SHA-256 hash chain."""
+    email = _unique_email("audit_del")
+    pw = "StrongPass!123"
+    user = _create_user(email, pw, UserRole.ADMIN)
+    user_id = user.id
+
+    db = SessionLocal()
+    try:
+        entry = record_audit_event(
+            db,
+            action="test.user_deletion_immutability",
+            entity_type="user",
+            entity_id=str(user_id),
+            actor_id=user_id,
+            details={"note": "regression check"},
+        )
+        db.commit()
+        entry_id = entry.id
+        original_hash = entry.record_hash
+
+        # Delete the user
+        u = db.query(User).filter(User.id == user_id).first()
+        if u is not None:
+            db.delete(u)
+            db.commit()
+
+        # Reload audit record and confirm actor_id and hash are untouched
+        refreshed = db.query(AuditLog).filter(AuditLog.id == entry_id).first()
+        assert refreshed is not None
+        assert refreshed.actor_id == user_id
+        assert refreshed.record_hash == original_hash
+
+        # Full hash chain remains valid
+        assert verify_audit_chain(db)["valid"] is True
+    finally:
+        db.close()
+
+
 def test_exponential_backoff_calculation():
     assert compute_backoff_seconds(0, base_delay=2.0, max_delay=60.0) == 2.0
     assert compute_backoff_seconds(1, base_delay=2.0, max_delay=60.0) == 4.0
