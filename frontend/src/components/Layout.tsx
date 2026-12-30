@@ -8,6 +8,7 @@ import {
   LogOut,
   Plug,
   ShieldCheck,
+  Users,
   Zap,
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
@@ -28,6 +29,7 @@ export const Layout: React.FC = () => {
     { to: "/approvals", label: "Approvals", icon: CheckCircle2, show: true },
     { to: "/executions", label: "Executions", icon: Activity, show: true },
     { to: "/audit", label: "Audit & DLQ", icon: ShieldCheck, show: user?.role !== "EMPLOYEE" },
+    { to: "/users", label: "Users & Roles", icon: Users, show: user?.role !== "EMPLOYEE" },
   ];
 
   return (
